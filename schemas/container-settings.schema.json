@@ -151,6 +151,10 @@
       "type": "boolean",
       "description": "Run the container in privileged mode. Defaults to false; set to true only when the workload genuinely needs full host capabilities."
     },
+    "requires-kubernetes": {
+      "type": "boolean",
+      "description": "Set to true when the app can only run on Kubernetes. Defaults to false. Container tests run on plain docker, so CI skips them when this is true."
+    },
     "shm_size": {
       "description": "Size of /dev/shm inside the container. Accepts a compose-spec size string (e.g. \"256M\", \"1G\") or a raw byte count. Defaults to 256M.",
       "type": ["string", "integer"]
