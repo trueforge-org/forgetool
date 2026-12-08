@@ -57,6 +57,10 @@ func UpdateChartFile(chartPathOrFolder, bump string) error {
 
 	log.Info().Msgf("Chart file updated and saved to [%s]", chartPath)
 
+	if err := updateValuesSchemaFunc(chart, chartPath); err != nil {
+		return fmt.Errorf("error updating values.schema.json: %w", err)
+	}
+
 	if err := generateChartArtifacts(chartPath, chart.Metadata.Name, train); err != nil {
 		return err
 	}
