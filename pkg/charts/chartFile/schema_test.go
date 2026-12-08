@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestMain keeps UpdateChartFile tests off the network.
@@ -113,6 +114,35 @@ func TestUpdateValuesSchema_Errors(t *testing.T) {
 				t.Fatal("expected file untouched")
 			}
 		})
+	}
+}
+
+func TestUpdateValuesSchema_RetriesTransient(t *testing.T) {
+	origDelay := schemaRetryDelay
+	schemaRetryDelay = time.Millisecond
+	t.Cleanup(func() { schemaRetryDelay = origDelay })
+
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if atomic.AddInt32(&hits, 1) < 3 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	origURL := commonSchemaURL
+	commonSchemaURL = func(v string) string { return srv.URL + "/" + v }
+	schemaCacheMu.Lock()
+	schemaCache = map[string][]byte{}
+	schemaCacheMu.Unlock()
+	t.Cleanup(func() { srv.Close(); commonSchemaURL = origURL })
+
+	dir, chartPath := writeStub(t)
+	if err := updateValuesSchema(chartWithCommon("1.0.0"), chartPath); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 3 || readSchema(t, dir) != `{"ok":true}` {
+		t.Fatalf("hits=%d schema=%s", hits, readSchema(t, dir))
 	}
 }
 
