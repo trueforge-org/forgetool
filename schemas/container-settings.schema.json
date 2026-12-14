@@ -155,6 +155,10 @@
       "type": "boolean",
       "description": "Set to true when the app can only run on Kubernetes. Defaults to false. Container tests run on plain docker, so CI skips them when this is true."
     },
+    "skip-container-tests": {
+      "type": "boolean",
+      "description": "Set to true when the container tests cannot reasonably run in CI and the container cannot start without the missing thing, for example an API key, token or account CI cannot provide, a huge runtime download, or hardware CI does not have. Defaults to false. CI skips the container tests when this is true. Prefer a weak test in container-test.yaml when the container can start."
+    },
     "shm_size": {
       "description": "Size of /dev/shm inside the container. Accepts a compose-spec size string (e.g. \"256M\", \"1G\") or a raw byte count. Defaults to 256M.",
       "type": ["string", "integer"]
