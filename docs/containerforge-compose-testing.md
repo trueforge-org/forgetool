@@ -331,7 +331,7 @@ Becomes `healthchecks.yaml` (`tcp`, `filePaths`), `docker-compose.yaml` (affine 
 
 ## 14. Risks and open questions
 
-- **Dependency size.** The testcontainers compose module pulls in docker/compose v2. Approved. Phase 2 should still record the binary size and `go.sum` growth in the PR description.
+- **Dependency size.** The testcontainers compose module pulls in docker/compose v2. Approved, with no size check required.
 - **CI cost.** A scenario with postgresql and valkey takes longer and uses more memory than one container. Per-app timeouts exist; consider whether the 852-app matrix needs concurrency limits.
 - **Architectures.** Dependencies run on both amd64 and arm64 runners. Every containerforge dependency image must be multi-arch.
 - **Dependencies in the same PR.** A PR that changes `postgresql` still tests dependants against the published `rolling` postgresql. A later `--image-override name=ref` flag could cover this.
