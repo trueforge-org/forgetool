@@ -579,10 +579,13 @@ func withWaitOrderLabels(strategies []wait.Strategy) []wait.Strategy {
 }
 
 type verboseHTTPWaitStrategy struct {
-	base            wait.Strategy
-	requestPath     string
-	port            string
-	expectedStatus  int
+	base           wait.Strategy
+	requestPath    string
+	port           string
+	expectedStatus int
+	// expectedText, when set, replaces expectedStatus in messages (for the
+	// default "any 2xx or 3xx" expectation).
+	expectedText    string
 	lastStatus      int
 	hasObservedHTTP bool
 }
@@ -599,13 +602,32 @@ func (v *verboseHTTPWaitStrategy) WaitUntilReady(ctx context.Context, target wai
 				statusText = "unknown status"
 			}
 
-			return fmt.Errorf("HTTP GET %s on %s expected status %d, last observed %d (%s): %w", v.requestPath, v.port, v.expectedStatus, v.lastStatus, statusText, err)
+			return fmt.Errorf("HTTP GET %s on %s expected status %s, last observed %d (%s): %w", v.requestPath, v.port, v.expectedLabel(), v.lastStatus, statusText, err)
 		}
 
-		return fmt.Errorf("HTTP GET %s on %s expected status %d, but no HTTP response was observed before timeout: %w", v.requestPath, v.port, v.expectedStatus, err)
+		return fmt.Errorf("HTTP GET %s on %s expected status %s, but no HTTP response was observed before timeout: %w", v.requestPath, v.port, v.expectedLabel(), err)
 	}
 
 	return nil
+}
+
+func (v *verboseHTTPWaitStrategy) expectedLabel() string {
+	if v.expectedText != "" {
+		return v.expectedText
+	}
+	return strconv.Itoa(v.expectedStatus)
+}
+
+// anyOKStatus is the default HTTP expectation when no statusCode is set: any
+// 2xx or 3xx response is healthy. It matches the in-container probe
+// (forge-healthcheck), so a test and the container HEALTHCHECK agree.
+func anyOKStatus(status int) bool { return status >= 200 && status < 400 }
+
+func (h HTTPTestConfig) expectedStatusLabel() string {
+	if h.StatusCode == 0 {
+		return "2xx/3xx"
+	}
+	return strconv.Itoa(h.StatusCode)
 }
 
 func describeWaitStrategies(strategies []wait.Strategy) []string {
@@ -643,12 +665,14 @@ func normalizeHTTPConfig(httpConfig HTTPTestConfig) HTTPTestConfig {
 	if httpConfig.Path == "" {
 		httpConfig.Path = "/"
 	}
-	if httpConfig.StatusCode == 0 {
-		httpConfig.StatusCode = 200
-	}
 	if httpConfig.StatusCodeMatcher == nil {
-		httpConfig.StatusCodeMatcher = func(status int) bool {
-			return status == httpConfig.StatusCode
+		if httpConfig.StatusCode == 0 {
+			httpConfig.StatusCodeMatcher = anyOKStatus
+		} else {
+			expected := httpConfig.StatusCode
+			httpConfig.StatusCodeMatcher = func(status int) bool {
+				return status == expected
+			}
 		}
 	}
 
@@ -667,7 +691,7 @@ func appendHTTPWaitStrategies(httpConfigs []HTTPTestConfig, portsSet map[string]
 		portsSet[portStr] = struct{}{}
 
 		statusCodeMatcher := httpConfig.StatusCodeMatcher
-		logInfo("Adding HTTP wait #%d: port=%s path=%s expectedStatus=%d startupTimeout=%s", index+1, portStr, httpConfig.Path, httpConfig.StatusCode, waitStartupTimeout.Round(time.Second))
+		logInfo("Adding HTTP wait #%d: port=%s path=%s expectedStatus=%s startupTimeout=%s", index+1, portStr, httpConfig.Path, httpConfig.expectedStatusLabel(), waitStartupTimeout.Round(time.Second))
 		tcpWaitStrategies = append(tcpWaitStrategies,
 			withWaitLabel(
 				fmt.Sprintf("http wait #%d tcp listen on %s", index+1, portStr),
@@ -676,12 +700,13 @@ func appendHTTPWaitStrategies(httpConfigs []HTTPTestConfig, portsSet map[string]
 		)
 		httpWaitStrategies = append(httpWaitStrategies,
 			withWaitLabel(
-				fmt.Sprintf("http wait #%d GET %s on %s expected status %d", index+1, httpConfig.Path, portStr, httpConfig.StatusCode),
+				fmt.Sprintf("http wait #%d GET %s on %s expected status %s", index+1, httpConfig.Path, portStr, httpConfig.expectedStatusLabel()),
 				func() wait.Strategy {
 					verboseHTTPWait := &verboseHTTPWaitStrategy{
 						requestPath:    httpConfig.Path,
 						port:           portStr,
 						expectedStatus: httpConfig.StatusCode,
+						expectedText:   httpConfig.expectedStatusLabel(),
 					}
 
 					verboseHTTPWait.base = wait.ForHTTP(httpConfig.Path).WithPort(portTCP).WithStatusCodeMatcher(func(status int) bool {
@@ -965,7 +990,7 @@ func CheckHealthAndWaits(ctx context.Context, image string, httpConfigs []HTTPTe
 func CheckHTTPEndpoint(ctx context.Context, image string, httpConfig HTTPTestConfig, containerConfig *ContainerConfig) (err error) {
 	httpConfig = normalizeHTTPConfig(httpConfig)
 
-	logInfo("🧪 HTTP endpoint check: image=%s port=%s/tcp path=%s expected=%d", image, httpConfig.Port, httpConfig.Path, httpConfig.StatusCode)
+	logInfo("🧪 HTTP endpoint check: image=%s port=%s/tcp path=%s expected=%s", image, httpConfig.Port, httpConfig.Path, httpConfig.expectedStatusLabel())
 	logDebug("HTTP endpoint checks always include mandatory TCP listening wait first")
 	if httpConfig.StatusCodeMatcher != nil {
 		logDebug("Custom HTTP status matcher configured")
@@ -1135,6 +1160,32 @@ func CheckCommands(ctx context.Context, image string, containerConfig *Container
 	return nil
 }
 
+// healthCommandWait builds the exec wait strategy for one health command.
+func healthCommandWait(command HealthCommandTestConfig, index int) (wait.Strategy, error) {
+	trimmedCommand := strings.TrimSpace(command.Command)
+	if trimmedCommand == "" {
+		return nil, fmt.Errorf("healthCommand check #%d missing command", index+1)
+	}
+
+	waitStrategy := wait.ForExec([]string{"sh", "-c", trimmedCommand})
+	if command.ExpectedExitCode != nil {
+		waitStrategy = waitStrategy.WithExitCode(*command.ExpectedExitCode)
+	} else {
+		waitStrategy = waitStrategy.WithExitCodeMatcher(func(int) bool { return true })
+	}
+	if command.MatchContent {
+		expectedContent := command.ExpectedContent
+		waitStrategy = waitStrategy.WithResponseMatcher(func(body io.Reader) bool {
+			content, readErr := io.ReadAll(body)
+			if readErr != nil {
+				return false
+			}
+			return strings.Contains(string(content), expectedContent)
+		})
+	}
+	return waitStrategy, nil
+}
+
 // CheckHealthCommands verifies that exec-based health commands succeed on a running container.
 func CheckHealthCommands(ctx context.Context, image string, containerConfig *ContainerConfig, commands []HealthCommandTestConfig) (err error) {
 	if len(commands) == 0 {
@@ -1148,28 +1199,10 @@ func CheckHealthCommands(ctx context.Context, image string, containerConfig *Con
 
 	waits := []wait.Strategy{wait.ForHealthCheck()}
 	for index, command := range commands {
-		trimmedCommand := strings.TrimSpace(command.Command)
-		if trimmedCommand == "" {
-			return fmt.Errorf("healthCommand check #%d missing command", index+1)
+		waitStrategy, err := healthCommandWait(command, index)
+		if err != nil {
+			return err
 		}
-
-		waitStrategy := wait.ForExec([]string{"sh", "-c", trimmedCommand})
-		if command.ExpectedExitCode != nil {
-			waitStrategy = waitStrategy.WithExitCode(*command.ExpectedExitCode)
-		} else {
-			waitStrategy = waitStrategy.WithExitCodeMatcher(func(int) bool { return true })
-		}
-		if command.MatchContent {
-			expectedContent := command.ExpectedContent
-			waitStrategy = waitStrategy.WithResponseMatcher(func(body io.Reader) bool {
-				content, readErr := io.ReadAll(body)
-				if readErr != nil {
-					return false
-				}
-				return strings.Contains(string(content), expectedContent)
-			})
-		}
-
 		waits = append(waits, waitStrategy)
 	}
 	logWaitStrategiesStart("healthCommand checks", waits)

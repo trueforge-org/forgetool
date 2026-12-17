@@ -331,10 +331,11 @@ func TestApplyAndNormalizeConfigHelpers(t *testing.T) {
 	}
 
 	normalized := normalizeHTTPConfig(HTTPTestConfig{Port: "8080"})
-	if normalized.Path != "/" || normalized.StatusCode != 200 || normalized.StatusCodeMatcher == nil {
+	if normalized.Path != "/" || normalized.StatusCode != 0 || normalized.StatusCodeMatcher == nil {
 		t.Fatalf("unexpected normalized http config: %+v", normalized)
 	}
-	if !normalized.StatusCodeMatcher(200) || normalized.StatusCodeMatcher(500) {
+	// With no statusCode every 2xx and 3xx is healthy, matching forge-healthcheck.
+	if !normalized.StatusCodeMatcher(200) || !normalized.StatusCodeMatcher(302) || normalized.StatusCodeMatcher(500) || normalized.StatusCodeMatcher(199) {
 		t.Fatalf("unexpected default status matcher behavior")
 	}
 

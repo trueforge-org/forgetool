@@ -1,6 +1,7 @@
 # Compose-backed container testing for containerforge
 
-Status: proposal. Nothing in this document is implemented yet.
+Status: implemented in forgetool (phases 1 to 3 of section 13) and prepared in a containerforge working branch. See
+[section 15](#15-implementation-status) for what exists, what was verified and what is still open.
 
 ## 1. Context
 
@@ -69,7 +70,7 @@ apps/immich/
 
 Removed after migration: `settings.yaml`, `container-test.yaml`.
 
-Most Dockerfiles end with `COPY --chmod=0755 . /` (CI enforces it). That would copy `docker-compose.yaml` and `ci/` into the image. Decided: they go on the ignore list, so they never end up in an image. Preferably this comes from one shared source (for example a `.dockerignore` placed by the `include/` step that is already rsynced into the build context) rather than a copy in each of the 852 apps. `healthchecks.yaml` is the exception: it is copied on purpose, because the in-container probe reads it.
+Most Dockerfiles end with `COPY --chmod=0755 . /` (CI enforces it). Decided: `docker-compose.yaml` and `ci/` must never end up in an image. This is already guaranteed by `include/.dockerignore`, which CI copies into every build context: it is an allow-list (`/*`, then `!` entries), so anything not listed, including the compose file and `ci/`, is excluded. The one required change is the allow-list entry `!container-test.yaml`, which becomes `!healthchecks.yaml`, because the in-container probe reads that file on purpose. Lint should fail if `docker-compose.yaml` or `ci` ever appear in the allow-list.
 
 ## 4. docker-compose.yaml (the base)
 
@@ -191,10 +192,10 @@ After merging, forgetool rewrites the project before starting it. Real users nev
 
 1. **Image under test.** The app service image is replaced with `--image` (a digest reference). The same applies to any other service whose image is `ghcr.io/trueforge-org/<app>` or the same repository. Other containerforge dependencies (postgresql, valkey) stay on their published `rolling` tag.
 2. **No fixed names.** `container_name` is removed. The project name is `cf-<app>-<scenario>-<random>`, so scenarios and apps never collide.
-3. **Ephemeral ports.** Published ports are rewritten to a random host port. Probes use the mapped port.
+3. **Ephemeral ports.** Published ports are rewritten to a random host port on all interfaces (not pinned to loopback, because testcontainers reaches the daemon host through whatever address `Host()` returns, which can be a gateway or remote address). Ports probed by `healthchecks.yaml` are published automatically when the compose file does not publish them. Probes use the mapped port.
 4. **Fresh storage.** Absolute host bind mounts (for example `/mnt/tank/...`) become per-run temp directories with `chown 568:568`. This reuses the logic of `MountConfig` / `applyContainerConfig` in `pkg/containers/test/testhelpers.go`.
 5. **No restart loops.** `restart` becomes `"no"`, so a crash fails the scenario instead of looping.
-6. **Interpolation.** `--env KEY=VALUE` (kept from today's CLI), `VERSION`, and per-run random values for secrets referenced as `${...}` feed compose interpolation.
+6. **Interpolation.** `--env KEY=VALUE` (kept from today's CLI) and `VERSION` (from the environment) feed compose interpolation. The rest of the process environment is deliberately not used, so a scenario renders the same on every machine. Secrets use `${VAR:-changeme}`: both sides of a connection get the same default, so no per-run random values are needed.
 7. **Cleanup.** The project is always torn down with volumes, even on failure.
 
 `forgetool containers test --render` prints the transformed project so a failure can be reproduced locally with `docker compose -f - up`.
@@ -240,10 +241,9 @@ The forgetool test runner imports the same package for host-side waits, so the i
 
 Packaging:
 
-- a second build in `.goreleaser.yaml` (linux amd64 and arm64)
-- publish it as a tiny scratch OCI image (or release artifact) that the base `ubuntu` image copies with `COPY --from=`
-- base image `HEALTHCHECK` changes to `CMD ["/usr/local/bin/forge-healthcheck"]`
-- `include/healthcheck.sh` becomes a shim that execs the binary for one release, then is deleted
+- a second build in `.goreleaser.yaml` (linux amd64 and arm64), published as plain release binaries `forge-healthcheck_<version>_linux_<arch>` next to the existing archives, so a Dockerfile can fetch and checksum them with `ADD`. The existing archives, packages and AUR entry are restricted to the `forgetool` build.
+- the base `ubuntu` image installs the binary, and its `HEALTHCHECK` changes to `CMD ["/usr/local/bin/forge-healthcheck"]`. This needs a forgetool release that contains the binary, so it is a follow-up after the first release.
+- until then `include/healthcheck.sh` keeps working: it reads `/healthchecks.yaml` first and falls back to `/container-test.yaml`. It is deleted one release after the switch.
 
 ### Decision: default status code
 
@@ -297,7 +297,7 @@ Becomes `healthchecks.yaml` (`tcp`, `filePaths`), `docker-compose.yaml` (affine 
 
 | Area | Change |
 | --- | --- |
-| `cmd/containers_testcmd.go` | New flags: `--dir apps/<app>`, `--scenario <name>` (repeatable), `--render`, `--skip-reason`. Keep `--image` and `--env`. Keep `--config` during the transition (legacy single-container path). |
+| `cmd/containers_testcmd.go` | New flags: `--dir apps/<app>`, `--scenario <name>` (repeatable), `--render`. Keep `--image` and `--env`. Keep `--config` during the transition (legacy single-container path). |
 | `pkg/containers/test/` | New compose runner: load base and overlays, deep-merge `x-forgetool`, run the transform, start the project, run waits. `yaml_runner.go` stays for legacy configs and is deleted last. |
 | `pkg/healthcheck/` | New (section 9). `pkg/containers/test/testhelpers.go` probes call into it. |
 | `cmd/forge-healthcheck/` | New binary. |
@@ -338,3 +338,39 @@ Becomes `healthchecks.yaml` (`tcp`, `filePaths`), `docker-compose.yaml` (affine 
 - **Secrets in examples.** `${VAR:-changeme}` defaults are public. Docs should say to override them, and lint should reject defaults that look real.
 - **Ignore list and `COPY . /`.** The ignore entries for `docker-compose.yaml` and `ci/` are required. The lint step in section 12 should fail if they are missing, and it should check that the built image does not contain them.
 - **Probe parity.** The bash parser tolerates some odd YAML that a strict parser will reject. Run `forge-healthcheck --validate` over all 852 files in phase 1 to find the differences before any rollout.
+
+## 15. Implementation status
+
+forgetool (this repository):
+
+| Item | State |
+| --- | --- |
+| `pkg/healthcheck` and `cmd/forge-healthcheck` | Done, with unit tests. On all 852 existing configs the Go parser reports the same check counts as `healthcheck.sh` (`--validate` against `HEALTHCHECK_DRY_RUN=1`). |
+| Default status code | Done. No `statusCode` means any 2xx or 3xx in both the probe and the tests (`normalizeHTTPConfig`). |
+| Compose test mode (`containers test --dir`, `--scenario`, `--render`) | Done. Verified end to end against a real Docker daemon with an app plus a `service_healthy` dependency: a service scenario and a oneshot scenario, image replacement, tcp, http, file and command waits, log dumps and teardown. |
+| `containers migrate-compose` | Done. Run over all 853 containerforge apps (852 at analysis time, one app was added since): every generated `docker-compose.yaml` and all 464 base+overlay combinations pass `docker compose config -q`, every `healthchecks.yaml` parses strictly with the same probe count as the original, and all `x-forgetool` blocks validate against the schema. |
+| Website embeds `docker-compose.yaml` | Done, with fallback to the settings generator. |
+| Schemas | `schemas/healthchecks.schema.json` and `schemas/compose-forgetool.schema.json` added. |
+| goreleaser | Second build and archive added; not run here (goreleaser is not installed in the dev environment). |
+| Removal of `settings.go` and the generator | Not done on purpose: `migrate-compose` still needs them. Remove them after containerforge has migrated. |
+| Legacy `--config` runner | Kept for the transition. |
+
+containerforge (working branch, not pushed). Decision: keep both systems working for now, so the branch can merge before forgetool is released and the pin is bumped:
+
+- every app carries both file sets: the legacy `settings.yaml` and `container-test.yaml`, and the new `docker-compose.yaml`, `healthchecks.yaml` and `ci/`. `migrate-compose` keeps the legacy files unless `--remove-legacy` is passed.
+- the `app-tests` action picks the system per app: `--dir` when the installed forgetool supports it and the app has a `docker-compose.yaml`, otherwise the legacy `--config` run with the old skip rules (dependencies, `requires-kubernetes`, `skip-container-tests`). The workflow step that decides skips leaves compose apps to forgetool. Verified with an old forgetool built from `HEAD` and the new one.
+- `include/.dockerignore` allow-lists both `container-test.yaml` and `healthchecks.yaml`; the `ubuntu` base image copies both; `healthcheck.sh` reads `healthchecks.yaml` first and falls back to `container-test.yaml`.
+- the lint checks both sets, and fails when the probe sections of `container-test.yaml` and `healthchecks.yaml` drift apart.
+- cleanup, later: once the pin supports `--dir` and the apps are verified, delete the legacy files (`git rm apps/*/settings.yaml apps/*/container-test.yaml`; do not use `migrate-compose --force` for this, it regenerates the compose files and would overwrite hand-wired ones), drop the legacy branch of the action and the drift rule.
+- 101 apps carry `x-forgetool.skip`: 83 for dependencies not wired yet, 10 for `skip-container-tests`, 6 for `requires-kubernetes` and 2 for a disabled `mainRunner` with nothing else to run (the rest of the 97 apps with dependencies are in the first three groups; an explicit skip flag wins over the dependency reason). Wiring the 83 is the follow-up in phase 5
+
+### Behaviour changes to be aware of
+
+- A legacy runner that only set `entrypoint` or `cmd` started the container and checked nothing. It is migrated to a oneshot scenario, which also checks that the command exits 0. Runs that never exit will now time out; the migration warns about runners with no command at all.
+- Apps whose legacy `mainRunner` was disabled and that had no runners were not tested at all. They migrate with `x-forgetool.skip: "mainRunner was disabled in container-test.yaml"`, so the gap stays visible.
+- The base compose volumes (for example `/config`) are now mounted during the test as empty temporary directories owned by 568:568. The legacy runner mounted nothing unless `mounts:` was set.
+
+### Local development caveats
+
+- On Docker Desktop with a devcontainer, host bind mounts must exist on the host, so the temporary directories of the bind-mount rewrite cannot be created from inside the devcontainer. Run the full suite on a Linux host or in CI.
+- If published ports are not reachable on the address testcontainers picks, set `TESTCONTAINERS_HOST_OVERRIDE` (for example `host.docker.internal`).

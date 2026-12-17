@@ -44,6 +44,11 @@ type AppSettings struct {
 	// any compose-spec byte syntax (e.g. "256M", "1G", or a raw byte
 	// count). When unset the generator falls back to a 256 MiB default.
 	ShmSize *composetypes.UnitBytes `yaml:"shm_size,omitempty"`
+	// RequiresKubernetes marks apps that can only run on Kubernetes, so the
+	// plain-docker container tests skip them.
+	RequiresKubernetes bool `yaml:"requires-kubernetes,omitempty"`
+	// SkipContainerTests marks apps whose container tests cannot run in CI.
+	SkipContainerTests bool `yaml:"skip-container-tests,omitempty"`
 }
 
 // UnmarshalYAML decodes the AppSettings document, routing the top-level
@@ -64,6 +69,9 @@ func (s *AppSettings) UnmarshalYAML(value *yaml.Node) error {
 		CapAdd          []string        `yaml:"cap_add"`
 		Privileged      *bool           `yaml:"privileged"`
 		ShmSize         any             `yaml:"shm_size"`
+
+		RequiresKubernetes bool `yaml:"requires-kubernetes"`
+		SkipContainerTests bool `yaml:"skip-container-tests"`
 	}
 	var raw rawAppSettings
 	if err := value.Decode(&raw); err != nil {
@@ -78,6 +86,8 @@ func (s *AppSettings) UnmarshalYAML(value *yaml.Node) error {
 	s.OptDependencies = raw.OptDependencies
 	s.CapAdd = raw.CapAdd
 	s.Privileged = raw.Privileged
+	s.RequiresKubernetes = raw.RequiresKubernetes
+	s.SkipContainerTests = raw.SkipContainerTests
 	if raw.ShmSize != nil {
 		var u composetypes.UnitBytes
 		if err := u.DecodeMapstructure(raw.ShmSize); err != nil {

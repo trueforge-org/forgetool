@@ -66,6 +66,7 @@ type containerPaths struct {
 	readme      string
 	screenshots string
 	settings    string
+	compose     string
 
 	docsBase    string
 	tmpDocsBase string
@@ -88,6 +89,7 @@ func (o *ContainerOptions) paths() containerPaths {
 		readme:         filepath.Join(appDir, "README.md"),
 		screenshots:    filepath.Join(appDir, "screenshots"),
 		settings:       filepath.Join(appDir, "settings.yaml"),
+		compose:        filepath.Join(appDir, "docker-compose.yaml"),
 		docsBase:       docsBase,
 		tmpDocsBase:    tmpDocsBase,
 		docsDir:        filepath.Join(docsBase, o.App),
@@ -272,13 +274,24 @@ func processContainerIndex(opts ContainerOptions, p containerPaths) error {
 func writeComposePage(opts ContainerOptions, p containerPaths, vars map[string]string) error {
 	pagePath := filepath.Join(p.docsDir, "docker-compose.md")
 
-	settings, ok, err := containers.ParseSettings(p.settings)
+	composeYAML, found, err := composeFromApp(p)
 	if err != nil {
-		return fmt.Errorf("parse settings.yaml: %w", err)
+		return err
 	}
-	if !ok {
+	if !found {
 		_ = os.Remove(pagePath)
 		return nil
+	}
+
+	// Without a docker-compose.yaml the example is generated from
+	// settings.yaml. Parse it before anything else, so a broken file is
+	// reported even when the page template is missing.
+	var settings containers.AppSettings
+	if composeYAML == "" {
+		settings, _, err = containers.ParseSettings(p.settings)
+		if err != nil {
+			return fmt.Errorf("parse settings.yaml: %w", err)
+		}
 	}
 
 	tmplBytes, err := os.ReadFile(opts.ComposeTemplatePath)
@@ -291,14 +304,19 @@ func writeComposePage(opts ContainerOptions, p containerPaths, vars map[string]s
 		return err
 	}
 
-	composeYAML, err := containers.BuildComposeYAML(opts.App, vars["VERSION"], settings, dependencyResolver(opts.AppsDir))
-	if err != nil {
-		return err
+	if composeYAML == "" {
+		composeYAML, err = containers.BuildComposeYAML(opts.App, vars["VERSION"], settings, dependencyResolver(opts.AppsDir))
+		if err != nil {
+			return err
+		}
 	}
 
 	var fenced strings.Builder
 	fenced.WriteString("```yaml\n")
 	fenced.WriteString(composeYAML)
+	if !strings.HasSuffix(composeYAML, "\n") {
+		fenced.WriteString("\n")
+	}
 	fenced.WriteString("```")
 
 	rendered := string(tmplBytes)
@@ -311,6 +329,33 @@ func writeComposePage(opts ContainerOptions, p containerPaths, vars map[string]s
 		return err
 	}
 	return os.WriteFile(pagePath, []byte(rendered), 0o644)
+}
+
+// composeFromApp returns the compose example for the app page. An app's own
+// docker-compose.yaml is used as is (minus the editor schema comment), because
+// it is the file the container tests run. Without one, found is true only when
+// a settings.yaml exists to generate it from, and the returned YAML is empty.
+func composeFromApp(p containerPaths) (composeYAML string, found bool, err error) {
+	data, err := os.ReadFile(p.compose)
+	if err == nil {
+		var kept []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "# yaml-language-server:") {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		return strings.TrimLeft(strings.Join(kept, "\n"), "\n"), true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", false, err
+	}
+	if _, statErr := os.Stat(p.settings); statErr == nil {
+		return "", true, nil
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", false, statErr
+	}
+	return "", false, nil
 }
 
 // dependencyResolver returns a containers.DependencyResolver that looks up

@@ -263,6 +263,18 @@ type DependencyResolver func(name string) (settings AppSettings, version string,
 // The image tag falls back to "rolling" when no usable version is provided
 // (empty or "latest"). Passing a nil resolver disables dependency expansion.
 func BuildComposeYAML(app, version string, settings AppSettings, resolve DependencyResolver) (string, error) {
+	rendered, err := BuildComposeTemplate(app, version, settings, resolve)
+	if err != nil {
+		return "", err
+	}
+	return substitutePassPlaceholders(rendered)
+}
+
+// BuildComposeTemplate is BuildComposeYAML without the final secret step: the
+// MY<NAME>PASS placeholders are left in the output. It is used when
+// migrating to a checked-in docker-compose.yaml, where the secrets become
+// ${VAR:-default} references instead of random values.
+func BuildComposeTemplate(app, version string, settings AppSettings, resolve DependencyResolver) (string, error) {
 	baseServices := composetypes.Services{
 		app: buildService(app, version, settings),
 	}
@@ -361,8 +373,7 @@ func BuildComposeYAML(app, version string, settings AppSettings, resolve Depende
 	rendered = commentOutHostIP(rendered)
 	rendered = addReadOnlyDefault(rendered)
 	rendered = injectPrivilegedDefault(rendered)
-	rendered = substituteUserPlaceholders(rendered, app)
-	return substitutePassPlaceholders(rendered)
+	return substituteUserPlaceholders(rendered, app), nil
 }
 
 // buildService converts an app's settings into a single ServiceConfig entry.
