@@ -15,10 +15,36 @@ builds:
       - arm64
     ldflags:
       - -s -w -X main.Version={{.Version}}  # Adjust path if necessary
+  # In-container health probe, installed in the container base images as their
+  # HEALTHCHECK. Static, linux only.
+  - id: forge-healthcheck
+    main: ./cmd/forge-healthcheck
+    binary: forge-healthcheck
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 gomod:
   dir: .
 archives:
-  - name_template: "{{.ProjectName}}_{{ .Version }}_{{.Os}}_{{.Arch}}"
+  - id: forgetool
+    ids:
+      - forgetool
+    name_template: "{{.ProjectName}}_{{ .Version }}_{{.Os}}_{{.Arch}}"
+  # Plain binaries, so a Dockerfile can ADD them by URL.
+  - id: forge-healthcheck
+    ids:
+      - forge-healthcheck
+    formats:
+      - binary
+    name_template: "forge-healthcheck_{{ .Version }}_{{.Os}}_{{.Arch}}"
 checksum:
   name_template: "checksums.txt"
 snapshot:
@@ -45,7 +71,9 @@ git:
     - common
 
 universal_binaries:
-  - replace: true
+  - ids:
+      - forgetool
+    replace: true
 
 report_sizes: true
 
@@ -55,7 +83,9 @@ report_sizes: true
 #     artifacts: source
 
 nfpms:
-  - package_name: forgetool
+  - ids:
+      - forgetool
+    package_name: forgetool
     maintainer: "TrueForge <info@TrueForge.org>"
     homepage: "https://trueforge.org"
     description: "Tool to help bootstrap a Kubernetes cluster"
@@ -64,7 +94,9 @@ nfpms:
     formats: [apk, deb, rpm, termux.deb, archlinux]
 
 aurs:
-  - name: "forgetool-bin"
+  - ids:
+      - forgetool
+    name: "forgetool-bin"
     maintainers:
       - "TrueCharts <info@trueforge.org>"
     homepage: "https://trueforge.org"
