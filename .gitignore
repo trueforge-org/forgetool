@@ -25,3 +25,4 @@ coverage.txt
 test_output.txt
 coverage.out
 renovate.json5
+.claude/worktrees/
